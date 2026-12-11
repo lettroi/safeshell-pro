@@ -164,6 +164,11 @@ cp .env.example .env
 
 对应 API：`POST /api/v1/assistant/generate`（完整编排，可带 `fs_path`）、`POST /api/v1/assistant/simulate`（只模拟一条命令文本）、`GET /api/v1/assistant/fs`（只读目录树，可带 `path`），详见 §6。实现见 `server/assistant.py`（行协议解析、门控移植、静态模拟引擎）、`server/fsview.py`（只读目录浏览），均为零执行原语。
 
+- **执行核对闭环**（2026-12-11 新增）：界面底部有「✅ 执行核对」面板。你把命令复制到 **WSL 终端真实执行**后，后台每 5 秒只读 tail 一次 shell history（`/hostfs/root/root/.bash_history` 等，可通过 `VERIFY_HISTORY_PATHS` 改），发现命令与之前的预测匹配时自动核对，给出结论与下一步建议：`matched`（预测一致）/ `mismatch`（预测命中文件真实消失，提示确认是否预期）/ `warning`（曾判 DENY 的命令你还是执行了）/ `inconclusive`（拿不到足够证据）。
+  - **诚实边界**：history 只记录「敲了什么命令」，拿不到 stdout 与退出码；核对的是**目录元数据层面的真实结果**（目标是否存在、预测命中文件是否变化），不假装知道命令输出。结论里会说明这一点。
+  - 只读约束不变：history 只读追加行、不写不截断；目录只扫元数据、不读内容；全程零执行原语。history 读取偏移存在 `state_flags`（按文件独立记录，防轮转）。
+  - 也可用 `POST /api/v1/assistant/verify/scan` 手动触发一次，`GET /api/v1/assistant/verify` 看状态与最近结论。
+
 ### 3.1 Web 控制台（6 个视图）
 
 | 视图 | 用途 |
@@ -339,6 +344,8 @@ bash install.sh stop
 | GET | `/api/v1/assistant/fs` | 只读浏览真实目录元数据（query `path=proj/sub`，空则列可用根）；不读内容、不执行，白名单防逃逸 |
 | POST | `/api/v1/assistant/generate` | 自然语言 → 命令 → 执行后果模拟（body `{"query":...,"mode":"nl2cmd","fs_path":"proj"}`）；带 `fs_path` 时后果基于真实文件预测 |
 | POST | `/api/v1/assistant/simulate` | 只模拟一条命令文本的后果（body `{"command":...,"fs_path":"proj"}`），零执行原语 |
+| GET | `/api/v1/assistant/verify` | 执行核对状态与最近结论（history 只读轮询，检测真实执行并比对预测） |
+| POST | `/api/v1/assistant/verify/scan` | 手动触发一次执行核对轮询 |
 | POST | `/api/v1/raw/completions` | **纯模型透传**：OpenAI 兼容 `messages`，按 `model` 路由，带限流与审计；供 ShellMate 使用 |
 | GET | `/api/v1/models` | 模型清单（接入/启用状态、停用原因、熔断剩余秒数、近 1h 延迟与成功率） |
 | PUT | `/api/v1/models/status` | 启用 / 停用模型，body `{"model":...,"enabled":false,"reason":...}` |

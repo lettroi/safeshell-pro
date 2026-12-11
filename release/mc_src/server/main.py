@@ -5,9 +5,11 @@
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
+import os
 import secrets
 import sqlite3
 import time
@@ -24,6 +26,10 @@ try:
     from . import fsview
 except ImportError:  # pragma: no cover
     fsview = None  # type: ignore[assignment]
+try:
+    from . import verifier
+except ImportError:  # pragma: no cover
+    verifier = None  # type: ignore[assignment]
 from .raw import (RawCompletionRequest, raw_completion, warmup_models, audit_fields,
                   ModelDisabledError, ModelCoolingDownError)
 from .agent import run_chat
@@ -40,12 +46,54 @@ from .models import (ChatRequest, ChatResponse, ConnectConfigureRequest,
                      AuditVerifyOut, PolicyOut, PolicyPatch, ModelCatalogOut, ModelStatusPatch)
 
 
+# ---- 真实执行核对：后台轮询 shell history（只读） ----
+_verifier_task: "asyncio.Task | None" = None
+
+
+async def _verifier_loop() -> None:
+    interval = int(os.environ.get("VERIFY_POLL_INTERVAL_S", "5") or 5)
+    if verifier is None:
+        return
+    while True:
+        try:
+            await asyncio.to_thread(verifier.poll_once)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 后台失败不影响主链路
+            log_event("WARN", "verifier_poll_error", f"执行核对轮询异常：{type(exc).__name__}: {exc}")
+        await asyncio.sleep(max(2, interval))
+
+
+def _start_verifier() -> None:
+    global _verifier_task
+    if verifier is None:
+        return
+    try:
+        verifier.init_tables()
+        if _verifier_task is None or _verifier_task.done():
+            _verifier_task = asyncio.create_task(_verifier_loop())
+    except Exception as exc:  # noqa: BLE001
+        log_event("WARN", "verifier_init_error", f"执行核对初始化失败：{exc}")
+
+
+async def _stop_verifier() -> None:
+    global _verifier_task
+    if _verifier_task and not _verifier_task.done():
+        _verifier_task.cancel()
+        try:
+            await _verifier_task
+        except asyncio.CancelledError:  # noqa: F821
+            pass
+    _verifier_task = None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.validate_runtime()          # fail-fast：配置错误在启动阶段暴露
     db.init_db()
     cache.invalidate()
     engine.start_poller()
+    _start_verifier()
     log_event("INFO", "startup", "服务启动完成", provider_mode=settings.PROVIDER_MODE,
               prompt_version=settings.PROMPT_VERSION)
     if settings.WARMUP_MODELS.strip():
@@ -53,6 +101,7 @@ async def lifespan(app: FastAPI):
         log_event("INFO", "startup", f"模型预热完成：{warmed or '无'}")
     yield
     await engine.stop_poller()
+    await _stop_verifier()
     log_event("INFO", "shutdown", "服务已停止")
 
 
@@ -634,9 +683,26 @@ async def assistant_generate(payload: dict) -> dict:
         mode = "nl2cmd"
     model = payload.get("model")
     fs_path = str(payload.get("fs_path") or "") or None
-    return await assistant.generate_command(query, mode=mode,
-                                            model=str(model) if model else None,
-                                            fs_path=fs_path)
+    result = await assistant.generate_command(query, mode=mode,
+                                              model=str(model) if model else None,
+                                              fs_path=fs_path)
+    # 登记预测快照：日后用户在终端真实执行该命令时，核对器据此比对（只登记、不执行）
+    if verifier is not None and result.get("ok"):
+        try:
+            for item in result.get("commands", []):
+                if item.get("blocked") or not item.get("text"):
+                    continue
+                sim = item.get("simulation") or {}
+                rf = sim.get("real_fs") or {}
+                verifier.register_prediction(
+                    command=item["text"], risk=item.get("risk", "SAFE"),
+                    fs_path=fs_path, fs_display=rf.get("display", ""),
+                    predicted_hits=rf.get("matched", []),
+                    no_result=bool(rf.get("no_result")), explain=result.get("explain", ""),
+                )
+        except Exception as exc:  # noqa: BLE001 - 登记失败不影响生成结果
+            log_event("WARN", "verifier_register_error", f"预测登记失败：{exc}")
+    return result
 
 
 @app.get("/api/v1/assistant/fs", summary="只读浏览真实目录（仅元数据，绝不读内容/执行命令）",
@@ -649,6 +715,36 @@ async def assistant_fs(path: str = "") -> dict:
         return fsview.list_dir(path)
     except fsview.FsError as exc:
         return {"ok": False, "error": str(exc), "available_roots": fsview.available_roots()}
+
+
+@app.get("/api/v1/assistant/verify", summary="真实执行核对：状态与最近结论",
+         description=("只读轮询 shell history，检测用户真实执行的命令是否与之前的预测一致；"
+                      "结论包含 matched/mismatch/inconclusive/warning 及下一步建议。"
+                      "只读取 history 新增行与目录元数据，拿不到命令 stdout，不执行任何命令。"))
+async def assistant_verify() -> dict:
+    if verifier is None:
+        return {"ok": False, "error": "核对模块不可用"}
+    try:
+        return {
+            "ok": True,
+            "status": await asyncio.to_thread(verifier.status),
+            "results": await asyncio.to_thread(verifier.recent_results, 20),
+            "poller_alive": bool(_verifier_task and not _verifier_task.done()),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"核对查询失败：{type(exc).__name__}: {exc}"}
+
+
+@app.post("/api/v1/assistant/verify/scan", summary="手动触发一次执行核对轮询",
+          description="立即读取 history 新增行并核对一次；通常无需手动，后台每 5 秒自动轮询。")
+async def assistant_verify_scan() -> dict:
+    if verifier is None:
+        return {"ok": False, "error": "核对模块不可用"}
+    try:
+        stat = await asyncio.to_thread(verifier.poll_once)
+        return {"ok": True, "stat": stat, "results": await asyncio.to_thread(verifier.recent_results, 10)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"核对轮询失败：{type(exc).__name__}: {exc}"}
 
 
 @app.post("/api/v1/assistant/simulate", summary="单独模拟一条命令的执行后果（不执行）",

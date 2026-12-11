@@ -137,6 +137,23 @@
   .nr{background:#fff;border:1px dashed #d5dce8;border-radius:9px;padding:9px 12px;font-size:12.5px;color:#59657a}
   .warns{margin-top:14px;display:flex;flex-direction:column;gap:7px}
   .warn{background:#fff8ec;border:1px solid #ffe0b2;color:#8a5a00;border-radius:10px;padding:9px 13px;font-size:12.8px}
+  /* 执行核对面板 */
+  button.btn.mini{background:#eef2fb;color:#2749a8;border:1px solid #d3e0ff;padding:6px 13px;font-size:12.5px}
+  button.btn.mini:hover{background:#dfe9ff}
+  .verify .vsub{font-size:12px;color:var(--muted);margin:10px 0 14px}
+  .vitem{border:1px solid var(--line);border-radius:11px;padding:12px 14px;margin-bottom:10px;background:#fcfdff}
+  .vitem .vh{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin-bottom:7px}
+  .vcmd{font-family:"SFMono-Regular",Consolas,monospace;font-size:12.5px;color:#23304a;background:#eef2f8;
+    border-radius:6px;padding:3px 8px;word-break:break-all}
+  .vverdict{font-size:11.5px;font-weight:700;border-radius:999px;padding:3px 10px;white-space:nowrap}
+  .vverdict.matched{background:#e9f7ef;color:#0f7a45}
+  .vverdict.mismatch{background:#fdecea;color:#c5221f}
+  .vverdict.warning{background:#fff4e2;color:#b06000}
+  .vverdict.inconclusive{background:#eef0f3;color:#5f6b7d}
+  .vitem .vc{font-size:13px;color:#33404f;margin:5px 0}
+  .vitem .vn{font-size:12.5px;color:#0f7a45;background:#f0faf4;border-radius:8px;padding:7px 10px;margin-top:7px}
+  .vitem .vn b{color:#0b6b39}
+  .vtime{font-size:11px;color:#98a2b3;margin-left:auto}
   .params{display:flex;flex-wrap:wrap;gap:8px}
   .param{background:#fafbfd;border:1px solid var(--line);border-radius:9px;padding:7px 11px;font-size:12.5px}
   .param code{font-family:"SFMono-Regular",Consolas,monospace;color:#3b6ef5;font-weight:600}
@@ -192,6 +209,13 @@
 
       <div id="loading" class="loading" style="display:none"><span class="spin"></span>正在看你的目录、写命令并推演后果…</div>
       <div id="result" class="result"></div>
+
+      <div class="card verify" id="verifyCard">
+        <div class="sim-head"><h2 style="margin:0">✅ 执行核对</h2>
+          <button class="btn mini" onclick="scanVerify()">立即检查</button></div>
+        <div class="vsub">你在终端真实敲了命令后，这里会自动比对之前的预测，给出结论和下一步建议。（只读 history 新增行与目录元数据，拿不到命令输出）</div>
+        <div id="verifyBody"><div class="tree-empty">检查中…</div></div>
+      </div>
     </main>
   </div>
 
@@ -454,8 +478,46 @@ function copyCmd(btn){
 $("#go").addEventListener("click", ask);
 $("#q").addEventListener("keydown", e=>{ if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){ e.preventDefault(); ask(); }});
 document.querySelectorAll(".ex").forEach(el=>el.addEventListener("click",()=>{ $("#q").value=el.textContent; ask(); }));
+// ---- 执行核对面板 ----
+const VLABEL = {matched:"预测与实际一致", mismatch:"与预测有出入", warning:"危险命令执行提醒", inconclusive:"无法判断"};
+async function loadVerify(){
+  try{
+    const r = await fetchWithRetry("/api/v1/assistant/verify", {}, 2, [500,1000]);
+    const d = await r.json();
+    if(!d.ok){ $("#verifyBody").innerHTML = `<div class="tree-empty">${esc(d.error||"核对不可用")}</div>`; return; }
+    const st = d.status||{};
+    const list = d.results||[];
+    let html = `<div class="vsub">监控 ${esc((st.history_readable||[]).join("、")||"未检测到 history")} ｜ 待核对预测 ${esc(st.pending_predictions||0)} ｜ 已核对 ${esc(st.total_checks||0)}</div>`;
+    if(!list.length){
+      html += `<div class="tree-empty">还没有核对记录。复制命令到 WSL 终端真实执行后，这里会自动出现结论。</div>`;
+    } else {
+      html += list.map(v=>{
+        const cls = ["matched","mismatch","warning","inconclusive"].includes(v.verdict)?v.verdict:"inconclusive";
+        return `<div class="vitem">
+          <div class="vh"><span class="vverdict ${cls}">${VLABEL[v.verdict]||v.verdict}</span>
+            <span class="vcmd">${esc(v.command||"")}</span>
+            <span class="vtime">${esc((v.created_at||"").slice(11,19)||"")}</span></div>
+          <div class="vc">${esc(v.conclusion||"")}</div>
+          ${v.correction?`<div class="vc" style="color:#a5271e">${esc(v.correction)}</div>`:""}
+          <div class="vn"><b>下一步：</b>${esc(v.next_step||"")}</div>
+        </div>`;
+      }).join("");
+    }
+    $("#verifyBody").innerHTML = html;
+  }catch(e){ /* 后台轮询会重试，这里静默 */ }
+}
+async function scanVerify(){
+  const body = $("#verifyBody");
+  body.innerHTML = '<div class="tree-empty">正在读取 history 并核对…</div>';
+  try{
+    await fetchWithRetry("/api/v1/assistant/verify/scan", {method:"POST"}, 2, [500,1000]);
+    await loadVerify();
+  }catch(e){ body.innerHTML = `<div class="tree-empty">检查失败：${esc(e.message)}</div>`; }
+}
 loadHistory();
 initTree();
+loadVerify();
+setInterval(loadVerify, 6000);  // 每 6 秒刷新核对结论
 </script>
 </body>
 </html>
