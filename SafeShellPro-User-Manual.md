@@ -43,7 +43,7 @@ bash install.sh
 
 脚本自动：检查 Docker → 生成 `.env`（仅占位符、无密钥）→ 检查 bridge NAT → 构建镜像 → 启动容器 → 等健康检查 → 打印地址。首次约 1–3 分钟（需下载 Node/Python 基础镜像与依赖）。
 
-**Windows 侧**：`install.bat` 仍可双击，但它只是转到 WSL 的**转发器（legacy）**；`keep-wsl.bat` 用于保持常驻窗口。Windows 侧原工作区已只读归档，请勿再从那里启动服务（会与 WSL 主工作区抢 8772）。
+**Windows 侧**：`install.bat` 仍可双击，但它只是转到 WSL 的**转发器（legacy）**。Windows 侧原工作区已只读归档，请勿再从那里启动服务（会与 WSL 主工作区抢 8772）。安装时会**默认注册常驻保活会话的开机自启**（见 §1.2），无需手动配置。
 
 **命令行子命令**（`bash install.sh <子命令>`）：
 
@@ -54,21 +54,25 @@ bash install.sh
 | `logs` | 跟随日志（`Ctrl-C` 退出查看，不停服务） |
 | `stop` | 停止并移除容器，**保留 `data/` 与 `logs/`** |
 | `restart` | 重启服务 |
-| `doctor` | 诊断 Docker / WSL / 端口 / 网络模式 / bridge NAT / 凭据文件 |
+| `doctor` | 诊断 Docker / WSL / 端口 / 网络模式 / bridge NAT / 凭据文件 / 常驻会话 |
 | `fix-network` | 修复 WSL dockerd 的 bridge NAT（幂等；见 §5） |
+| `autostart` | **重新注册常驻保活的开机自启**（安装时已默认执行；见 §1.2） |
 | `keepalive` | **常驻 WSL 会话**：每 30s 守护 dockerd + 容器 + health（见下） |
 | `keepalive-once` | 只做一轮检查与自愈后退出 |
 | `keepalive-stop` | 通知常驻会话退出 |
 
-#### WSL 用户必读：保持一个终端窗口常驻
+#### WSL 用户必读：常驻保活（已默认开启）
 
-WSL2 在**最后一个会话退出后会休眠实例**。实例一休眠，容器就跟着重启，Windows 侧会间歇出现 `502`。解决办法：
+WSL2 在**最后一个会话退出后会休眠实例**。实例一休眠，容器就跟着重启，Windows 侧会间歇出现 `502`。
 
-1. **双击 `release/mc_src/keep-wsl.bat`** —— 会打开一个标题为 `SafeShell Pro - WSL keepalive` 的窗口，**最小化即可，不要关闭**；
-2. 需要开机自动常驻：`Win+R` → 输入 `shell:startup` → 把 `keep-wsl.bat` 的快捷方式放进去；
-3. 也可在 WSL 终端里手动执行 `bash keepalive.sh`（或 `bash install.sh keepalive`）。
+**本项目默认采用「被持有的交互会话」方案**——`bash install.sh`（或双击 `install.bat`）安装时会**自动**把常驻启动器注册到 Windows 开机启动目录（`Startup\SafeShellPro-Keepalive.bat`），每次登录 Windows 就拉起一个最小化的 `SafeShell Pro - WSL keepalive` 窗口。这个窗口持有 WSL 会话（可在本机 `ps` 里看到 `pts/N ... keepalive.sh`），从而阻止实例空闲关机。**你无需手动双击或加快捷方式**。
 
-常驻脚本每 30 秒检查一次：dockerd 不可达就拉起服务、容器不在就 `docker compose up -d`、health 不通会提示。结束用 `bash keepalive.sh --stop`。若换用 **Docker Desktop**（bridge 模式），则无需常驻窗口。
+- **最小化即可，不要关闭那个窗口**——关掉它 WSL 就可能重新进入休眠重启循环。
+- 想确认常驻会话在不在：`bash install.sh doctor`，看 `held pts session present` 是否 ≥ 1。
+- 换机器 / 重装 / 误删了启动器：`bash install.sh autostart` 重新注册；或手动双击 `release/mc_src/keep-wsl.bat`。
+- 临时手动跑一轮：`bash keepalive.sh`（或 `bash install.sh keepalive`）；结束用 `bash keepalive.sh --stop`。
+
+常驻脚本每 30 秒检查一次：dockerd 不可达就拉起服务、容器不在就 `docker compose up -d`、health 不通会提示。执行体放在 ASCII 路径 `C:\safeshell-keepalive\`（避开中文路径的编码问题）。若换用 **Docker Desktop**（bridge 模式），则无需常驻窗口。
 
 ### 1.3 确认装好了
 
@@ -318,7 +322,7 @@ bash install.sh stop
 |---|---|---|
 | 双击 `install.bat` 提示 WSL 未就绪 | WSL 未启动 / 首次唤醒 | 先手动运行一次 `wsl`，再双击 |
 | 提示 `docker daemon unreachable` | WSL 隔夜休眠，dockerd 未自启（`/etc/profile.d` 只在 login shell 触发自启） | 在 WSL 里执行 `service docker start`；一键脚本已用 `bash -lc` + 重试 + 自动拉起处理 |
-| **Windows 侧间歇 502 / 连接被重置，容器日志反复出现 "Started server process"** | WSL2 **没有常驻会话时实例反复休眠/重建**，容器随之重启（与网络模式无关） | **双击 `keep-wsl.bat` 保持一个常驻 WSL 终端窗口（最小化即可）**，见 §1.2；脚本每 30s 自愈 dockerd/容器/health。或改用 Docker Desktop（bridge 正常） |
+| **Windows 侧间歇 502 / 连接被重置，容器日志反复出现 "Started server process"** | WSL2 **没有常驻会话时实例反复休眠/重建**，容器随之重启（与网络模式无关） | 常驻保活已默认开机自启；若最小化的 `keepalive` 窗口被关了，重新双击 `release/mc_src/keep-wsl.bat` 或执行 `bash install.sh autostart`，见 §1.2；脚本每 30s 自愈 dockerd/容器/health。或改用 Docker Desktop（bridge 正常） |
 | 容器内 `pip install` / `npm ci` 解析不了域名；**bridge** 容器访问不了厂商 API | dockerd 以 `--iptables=false` 启动，缺 MASQUERADE（出站）与 DNAT（端口映射） | **已修复**：去掉禁用参数、切 iptables-legacy、重启 dockerd。若未来切回 bridge 模式，新环境执行 `bash install.sh fix-network` 兜底。WSL2 本机部署当前用 host，不经 docker bridge 出站，故此问题不触发 |
 | 提示 `Published ports are discarded` | 仅 `SFP_NETWORK_MODE=host` 时 compose 忽略 `ports` | **预期行为**：当前默认就是 host（见上面 §4.4），`ports` 映射被忽略属正常，无需处理；若想用 bridge 端口映射再切回 bridge 并跑 `fix-network` |
 | 端口 8772 被占用 | 其他服务 | `install.sh doctor` 检查；或换 `APP_PORT`（并同步 §4.3） |
@@ -385,7 +389,7 @@ curl -X POST http://127.0.0.1:8772/api/v1/raw/completions \
 - **政策清单是静态快照**（2026-11-13 核实），免费政策变化快，用前请点官方链接复核。
 - **审计**记录模型、模式、token、延迟、成败与估算节省；**命令原文绝不落库**，只存 `risk` 等级与生成命令的 SHA-256（`command_hash`）。每行带 `prev_hash` / `row_hash` 组成哈希链，可用 `/audit/verify` 检测篡改；升级前的历史行会被标为 `legacy_rows`，不误报。
 - **公开部署**：默认不鉴权、只适合本机 / 内网。若要把 8772 暴露到公网，务必设置 `SAFESHELL_API_TOKEN` 并给每个客户端分发令牌，否则任何人都能改策略、看审计、用光你的免费额度。
-- **无 SLA、无官方托管**：社区自部署，可用性取决于你自己的机器与厂商免费档；WSL 用户需按 §1.2 保持常驻窗口。
+- **无 SLA、无官方托管**：社区自部署，可用性取决于你自己的机器与厂商免费档；WSL 用户由 §1.2 的默认开机自启常驻保活窗口维持可用性（窗口别关）。
 
 ---
 
@@ -395,7 +399,7 @@ curl -X POST http://127.0.0.1:8772/api/v1/raw/completions \
 |---|---|
 | 主工作区 | **`/root/safeshell-pro`**（WSL2 ext4）；Windows 侧原目录为只读归档 |
 | 一键安装 | `bash install.sh`（WSL 主入口）；`install.bat` 为 Windows 转发器（legacy） |
-| WSL 常驻保活 | `release/mc_src/keep-wsl.bat`（双击）、`keepalive.sh`、`install.sh keepalive` |
+| WSL 常驻保活（默认开机自启） | `install.sh autostart` 注册 `Startup\SafeShellPro-Keepalive.bat` → `C:\safeshell-keepalive\keep-wsl.bat` → `keepalive.sh`；手动 `install.sh keepalive` |
 | 许可证 | `release/mc_src/LICENSE`（AGPL-3.0 全文） |
 | 网关源码 | `release/mc_src/server/`（`raw.py` 透传、`db.py` 审计哈希链、`cache.py` 缓存、`rate_limit.py`；`gate` 在客户端侧） |
 | 前端源码 | `release/mc_src/web/`（构建产物 `web/dist/`） |

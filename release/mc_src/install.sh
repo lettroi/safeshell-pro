@@ -7,6 +7,7 @@
 #   bash install.sh stop         stop and remove containers (keeps data/)
 #   bash install.sh restart      restart the service
 #   bash install.sh doctor       diagnose docker / WSL / port / network mode
+#   bash install.sh autostart    (re)register the resident keepalive at logon
 #   bash install.sh keepalive    resident WSL session: keep VM/container alive
 #   bash install.sh keepalive-stop   ask the resident loop to exit
 #   bash install.sh fix-network  repair WSL dockerd bridge NAT (one-off, idempotent)
@@ -105,14 +106,62 @@ print_next_steps() {
   printf '\n'
   printf '  status: bash install.sh status     stop: bash install.sh stop\n'
   printf '  logs:   bash install.sh logs       diagnose: bash install.sh doctor\n'
+  printf '  autostart: bash install.sh autostart  (keepalive window starts at logon)\n'
   printf '\n'
   printf '  NOTE: a fresh install has NO API keys. Use the web wizard to add one,\n'
   printf '        or copy an existing data/margin.db into ./data before starting.\n'
 }
 
+cmd_autostart() {
+  # Install the resident WSL keepalive session as the DEFAULT anti-restart
+  # mechanism. Two pieces: (1) copy the loop scripts to an ASCII Windows path,
+  # (2) drop a launcher into the Windows Startup folder so a held interactive
+  # WSL session starts at every logon. Without a held pts session the WSL2 VM
+  # idle-shuts down and the host-network container restarts (Windows sees 000).
+  grep -qi microsoft /proc/version 2>/dev/null || { info "not WSL - skip Windows autostart (run keepalive manually if needed)"; return 0; }
+  local win_dir="/mnt/c/safeshell-keepalive"
+  [ -d /mnt/c ] || { warn "/mnt/c not mounted - skip autostart"; return 0; }
+
+  # Resolve the real Windows profile dir: `id -un` is "root" inside WSL, which
+  # does NOT match the Windows logon name. Prefer WSLENV-injected USERNAME, then
+  # probe /mnt/c/Users/* for the folder that actually has an AppData Startup dir.
+  local win_user="${USERNAME:-${USERPROFILE:-}}"
+  win_user="${win_user##*\\}"
+  local startup=""
+  if [ -n "$win_user" ] && [ -d "/mnt/c/Users/$win_user/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup" ]; then
+    startup="/mnt/c/Users/$win_user/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
+  else
+    local d
+    for d in /mnt/c/Users/*/AppData/Roaming/Microsoft/Windows/Start\ Menu/Programs/Startup; do
+      [ -d "$d" ] && { startup="$d"; break; }
+    done
+  fi
+
+  info "installing resident keepalive (default anti-restart) ..."
+  mkdir -p "$win_dir" 2>/dev/null || { warn "cannot create $win_dir - skip"; return 0; }
+  cp -f keepalive.sh "$win_dir/keepalive.sh" 2>/dev/null || true
+
+  # keep-wsl.bat: launch the loop in a held interactive WSL session.
+  # The .bat already ships in the repo; copy it if present.
+  if [ -f keep-wsl.bat ]; then
+    cp -f keep-wsl.bat "$win_dir/keep-wsl.bat" 2>/dev/null || true
+  fi
+
+  # Startup launcher: start the .bat minimized at logon (plain file, no sched task).
+  if [ -d "$startup" ] && [ -f keepalive-autostart.bat ]; then
+    cp -f keepalive-autostart.bat "$startup/SafeShellPro-Keepalive.bat" 2>/dev/null \
+      && info "autostart registered: Startup\\SafeShellPro-Keepalive.bat" \
+      || warn "could not write Startup folder; double-click C:\\safeshell-keepalive\\keep-wsl.bat manually"
+  else
+    warn "Startup folder not found; double-click C:\\safeshell-keepalive\\keep-wsl.bat manually"
+  fi
+  info "It starts minimized at each logon. Keep that window open (minimize is fine)."
+}
+
 cmd_install() {
   need_docker
   ensure_env
+  cmd_autostart
   if container_running; then
     info "container already running - skipping build"
     wait_healthy || true
@@ -142,7 +191,9 @@ cmd_doctor() {
   if port_busy; then info "port ${APP_PORT}: responding"; else warn "port ${APP_PORT}: no response"; fi
   info "credentials in data/: $(ls data/*.db 2>/dev/null | wc -l) db file(s)"
   info "model list: curl -s http://127.0.0.1:${APP_PORT}/api/v1/models"
-  info "WSL keepalive: bash keepalive.sh  (or double-click keep-wsl.bat on Windows)"
+  info "WSL keepalive (default anti-restart): Startup\\SafeShellPro-Keepalive.bat"
+  info "  held pts session present: $(ps -eo tty,cmd 2>/dev/null | grep -c 'pts/.*keepalive.sh' || true)  (0 = VM may idle-restart)"
+  info "  re-register: bash install.sh autostart"
   if command -v iptables-legacy >/dev/null 2>&1; then
     info "bridge NAT: $(iptables-legacy -t nat -S POSTROUTING 2>/dev/null | grep -c MASQUERADE) MASQUERADE rule(s)"
   fi
@@ -175,6 +226,7 @@ case "${1:-install}" in
   stop|down) need_docker; $COMPOSE down; info "stopped. data/ and logs/ are kept." ;;
   restart) need_docker; $COMPOSE restart; wait_healthy || true ;;
   doctor)  cmd_doctor ;;
+  autostart) cmd_autostart ;;
   keepalive) exec bash keepalive.sh ;;
   keepalive-once) exec bash keepalive.sh --once ;;
   keepalive-stop) exec bash keepalive.sh --stop ;;
