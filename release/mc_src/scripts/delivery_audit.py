@@ -182,7 +182,7 @@ def check_s2(root: Path) -> None:
 
     env_ex = first_existing(root, [".env.example", "env.example"])
     env_text = read_text(env_ex)
-    leaked = re.search(r"sk-[A-Za-z0-9_\-]{20,}", env_text)
+    leaked = re.search(r"(?:sk|pk)-[A-Za-z0-9_\-]{20,}", env_text)
     add("S2-03", 2, ".env.example 存在且无真实密钥", env_ex is not None and not leaked,
         f"找到 {env_ex.name}，占位值合规" if env_ex else "",
         "文件缺失" if not env_ex else "疑似包含真实密钥片段（sk- 长串）",

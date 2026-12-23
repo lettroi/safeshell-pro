@@ -25,7 +25,7 @@ import httpx
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "STARTUP_SMOKE.json"
 
-_SECRET = re.compile(r"sk-[A-Za-z0-9_\-]{16,}")
+_SECRET = re.compile(r"(?:sk|pk)-[A-Za-z0-9_\-]{16,}")
 _CHECKS: list[dict] = []
 
 

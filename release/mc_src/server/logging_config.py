@@ -18,7 +18,7 @@ from .config import ROOT, settings
 
 _LOCK = threading.Lock()
 
-_SECRET = re.compile(r"(sk-[A-Za-z0-9_\-]{16,}|Bearer\s+[A-Za-z0-9_\-\.]{16,})")
+_SECRET = re.compile(r"((?:sk|pk)-[A-Za-z0-9_\-]{16,}|Bearer\s+[A-Za-z0-9_\-\.]{16,})")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _PHONE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 

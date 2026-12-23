@@ -142,7 +142,7 @@ def test_swagger_has_request_examples(client: TestClient):
 def test_no_plaintext_key_in_responses(client: TestClient):
     for path in ("/api/v1/overview", "/api/v1/providers", "/api/v1/logs",
                  "/api/v1/connect/presets", "/api/v1/connect/status"):
-        assert not re.search(r"sk-[A-Za-z0-9_\-]{20,}", client.get(path).text), path
+        assert not re.search(r"(?:sk|pk)-[A-Za-z0-9_\-]{20,}", client.get(path).text), path
 
 
 # ---------- 4. 故障注入与兜底 ----------

@@ -107,8 +107,10 @@ def main() -> int:
     new_key = (os.environ.get("SFP_NEW_SILICONFLOW_KEY") or "").strip()
     if not new_key:
         new_key = getpass.getpass("Paste NEW SiliconFlow API Key (input hidden): ").strip()
-    if not new_key.startswith("sk-") or len(new_key) < 20:
-        print("[ERROR] key does not look like a SiliconFlow key (expected sk- prefix, len>=20).")
+    # SiliconFlow upgraded its key system in Dec 2026: new keys use the "pk-" prefix
+    # (owner-scoped, expiry-managed), while legacy keys use "sk-".
+    if not (new_key.startswith(("sk-", "pk-"))) or len(new_key) < 20:
+        print("[ERROR] key does not look like a SiliconFlow key (expected sk- or pk- prefix, len>=20).")
         return 1
     if old and new_key == old["api_key"]:
         print("[ERROR] new key is identical to the old key - no rotation performed.")
