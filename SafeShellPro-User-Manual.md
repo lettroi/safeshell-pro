@@ -138,6 +138,19 @@ cp .env.example .env
 
 换机器时把旧的 `data/margin.db` 放到新机器的 `data/` 目录即可（含凭据，请妥善保管、勿上传公开仓库）。或重新走一遍向导。
 
+### 2.4 密钥轮转（以硅基流动 2027-01-01 旧 Key 失效为例）
+
+平台若要求轮换 API Key，在 WSL 项目目录执行一键脚本即可：
+
+```bash
+cd /root/safeshell-pro/release/mc_src
+python3 rotate_siliconflow_key.py
+```
+
+脚本用 `getpass` 交互输入新 Key（**不回显、不进 shell 历史、不写日志、输出仅脱敏**）；非交互场景也可设 `SFP_NEW_SILICONFLOW_KEY` 环境变量（注意别留在历史里）。流程是：先用新 Key 直连厂商上游做一次极小真实调用 → 通过后才替换 `provider_credentials` 里的 `siliconflow` 一条凭据 → 恢复原 `active_provider`（默认 `zhipu-flash`，避免误改主模型）→ 经网关再做一次真实调用复核。**验证失败不会改动现有配置**。
+
+替换成功后，回厂商控制台**删除旧 Key** 才算轮转完成。硅基流动官方公告（2026-12-10）：2026-12-09 20:00 前创建的旧版 Key 将于 **2027-01-01** 统一失效；新版 Key 明文仅在新建时展示一次，请立即复制保存。一条 `siliconflow` 凭据同时服务该平台全部 4 个模型，只需替换一次；`api_base` 已是 `https://api.siliconflow.cn/v1`，无需改端点；智谱凭据不受影响。
+
 ---
 
 ## 3. 日常使用
